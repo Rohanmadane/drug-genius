@@ -8,6 +8,7 @@ from rdkit.Chem import rdMolDescriptors
 import pandas as pd
 import joblib
 from admet_ai import ADMETModel
+from urllib.parse import quote
 
 
 
@@ -38,6 +39,89 @@ def get_smiles(drug_name):
         pass
 
     return None
+# =========================================================
+# PUBCHEM SUMMARY FUNCTION
+# =========================================================
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_pubchem_summary(drug_name):
+    try:
+        encoded_name = quote(drug_name.strip(), safe="")
+
+        url = (
+            "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/"
+            f"{encoded_name}/property/"
+            "IUPACName,MolecularFormula,MolecularWeight,"
+            "CanonicalSMILES,ConnectivitySMILES/JSON"
+        )
+
+        response = requests.get(url, timeout=15)
+
+        if response.status_code != 200:
+            return None
+
+        properties = response.json().get(
+            "PropertyTable", {}
+        ).get("Properties", [])
+
+        if not properties:
+            return None
+
+        result = properties[0]
+        cid = result.get("CID")
+
+        if cid:
+            result["PubChemCID"] = cid
+            result["PubChemURL"] = (
+                f"https://pubchem.ncbi.nlm.nih.gov/compound/{cid}"
+            )
+
+        return result
+
+    except (requests.RequestException, ValueError, KeyError):
+        return None
+
+
+# =========================================================
+# FDA DRUG LABEL FUNCTION
+# =========================================================
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_fda_drug_label(drug_name):
+    if not drug_name or not drug_name.strip():
+        return None
+
+    drug_name = drug_name.strip()
+
+    # Try different FDA search methods
+    search_queries = [
+        f'openfda.generic_name:{drug_name}',
+        f'openfda.brand_name:{drug_name}',
+        f'openfda.substance_name:{drug_name}',
+        f'openfda.generic_name:{drug_name}*',
+        f'openfda.brand_name:{drug_name}*',
+    ]
+
+    for query in search_queries:
+        try:
+            response = requests.get(
+                "https://api.fda.gov/drug/label.json",
+                params={
+                    "search": query,
+                    "limit": 1
+                },
+                timeout=15
+            )
+
+            if response.status_code == 200:
+                results = response.json().get("results", [])
+                if results:
+                    return results[0]
+
+        except (requests.RequestException, ValueError):
+            continue
+
+    return None
 
 
 
@@ -47,7 +131,7 @@ def get_smiles(drug_name):
 # =========================================================
 
 st.set_page_config(
-    page_title="AI Drug Discovery Portal",
+    page_title="AI Drug Development Portal",
     page_icon="🧪",
     layout="wide"
 )
@@ -98,7 +182,7 @@ except Exception as e:
 # TITLE
 # =========================================================
 
-st.title("🧪 Computational Analysis of Molecular Properties and Drug-Likeness Assessment")
+st.title("🧪 Computational drug development: Molecular Properties prediction and Drug-Likeness Assessment")
 
 st.divider()
 
@@ -380,13 +464,18 @@ else:
                         f"Second drug 3D structure generation error: {e}"
                     )
 
-        
-
-
+    
+            
     # =====================================================
     # MAIN MOLECULAR PROPERTIES
     # ONLY WHEN COMPARISON IS OFF
     # =====================================================
+
+   
+
+
+    
+
 
     if not compare_enabled:
 
@@ -1358,7 +1447,7 @@ else:
                     with c1:
 
                         st.markdown(
-                            f"*{drug_name}*"
+                            f"{drug_name}"
                         )
 
                         if main_value is None:
@@ -1404,7 +1493,7 @@ else:
                     with c2:
 
                         st.markdown(
-                            f"*{comparison_drug}*"
+                            f"{comparison_drug}"
                         )
 
                         if second_value is None:
@@ -1459,7 +1548,7 @@ else:
                     with c1:
 
                         st.markdown(
-                            f"*{drug_name}*"
+                            f"{drug_name}"
                         )
 
                         if main_value is None:
@@ -1495,7 +1584,7 @@ else:
                     with c2:
 
                         st.markdown(
-                            f"*{comparison_drug}*"
+                            f"{comparison_drug}"
                         )
 
                         if second_value is None:
@@ -1768,6 +1857,218 @@ else:
                 st.success(
                     "✅ ADMET comparison completed."
                 )
+    # =====================================================
+    # DRUG SUMMARY - SINGLE AND COMPARISON MODES
+    # =====================================================
+
+    st.divider()
+    st.header("💊 Drug Summary")
+
+    st.caption(
+        "Drug information retrieved from PubChem and FDA, "
+        "where available."
+    )
+
+    # Prepare selected drugs
+    drugs_for_summary = [
+        {
+            "name": drug_name,
+            "smiles": smiles_input
+        }
+    ]
+
+    if compare_enabled and comparison_mol is not None:
+        drugs_for_summary.append({
+            "name": comparison_drug,
+            "smiles": comparison_smiles
+        })
+
+    # Retrieve summaries
+    drug_summaries = {}
+
+    for drug in drugs_for_summary:
+        name = drug["name"]
+
+        with st.spinner(f"Loading information for {name}..."):
+            drug_summaries[name] = {
+                "pubchem": get_pubchem_summary(name),
+                "fda": get_fda_drug_label(name)
+            }
+
+    # Four summary sections
+    overview_tab, fda_tab, chemical_tab, references_tab = st.tabs([
+        "💊 Drug Overview",
+        "🏥 FDA Information",
+        "⚗️ Chemical Identifiers",
+        "📚 References"
+    ])
+
+    # -----------------------------------------------------
+    # 1. DRUG OVERVIEW
+    # -----------------------------------------------------
+
+    with overview_tab:
+        st.subheader("💊 Drug Overview")
+
+        for drug in drugs_for_summary:
+            name = drug["name"]
+            summary = drug_summaries[name]
+            pubchem = summary["pubchem"]
+            fda = summary["fda"]
+
+            with st.expander(name, expanded=True):
+                st.write("*Drug Name:*", name)
+
+                if pubchem:
+                    st.write(
+                        "*Molecular Formula:*",
+                        pubchem.get("MolecularFormula", "Not available")
+                    )
+
+                    mw = pubchem.get("MolecularWeight")
+                    st.write(
+                        "*Molecular Weight:*",
+                        f"{mw} g/mol" if mw else "Not available"
+                    )
+                else:
+                    st.info("PubChem overview is unavailable.")
+
+                if fda:
+                    openfda = fda.get("openfda", {})
+
+                    generic_names = openfda.get("generic_name", [])
+                    brand_names = openfda.get("brand_name", [])
+
+                    if generic_names:
+                        st.write(
+                            "*Generic Name:*",
+                            ", ".join(generic_names)
+                        )
+
+                    if brand_names:
+                        st.write(
+                            "*Brand Name:*",
+                            ", ".join(brand_names)
+                        )
+                else:
+                    st.caption("Matching FDA label information was not found.")
+
+    # -----------------------------------------------------
+    # 2. FDA DRUG INFORMATION
+    # -----------------------------------------------------
+
+    with fda_tab:
+        st.subheader("🏥 FDA Drug Label Information")
+
+        fda_fields = {
+            "Indications and Usage": "indications_and_usage",
+            "Dosage and Administration": "dosage_and_administration",
+            "Warnings": "warnings",
+            "Contraindications": "contraindications",
+            "Adverse Reactions": "adverse_reactions",
+            "Drug Interactions": "drug_interactions",
+            "Use in Specific Populations": "use_in_specific_populations"
+        }
+
+        for drug in drugs_for_summary:
+            name = drug["name"]
+            fda = drug_summaries[name]["fda"]
+
+            with st.expander(name, expanded=True):
+                if fda:
+                    for label, key in fda_fields.items():
+                        values = fda.get(key)
+
+                        with st.expander(label):
+                            if values:
+                                for item in values:
+                                    st.write(item)
+                            else:
+                                st.caption("Not available in this label.")
+                else:
+                    st.info(
+                        "No matching FDA label was found. "
+                        "Try checking the drug's generic name."
+                    )
+
+        st.warning(
+            "FDA label information can vary by product and formulation. "
+            "This section is for educational/ research purposes."
+        )
+
+    # -----------------------------------------------------
+    # 3. CHEMICAL IDENTIFIERS
+    # -----------------------------------------------------
+
+    with chemical_tab:
+        st.subheader("⚗️ Chemical Identifiers")
+
+        for drug in drugs_for_summary:
+            name = drug["name"]
+            pubchem = drug_summaries[name]["pubchem"]
+
+            with st.expander(name, expanded=True):
+                if pubchem:
+                    fields = {
+                        "PubChem CID": "PubChemCID",
+                        "IUPAC Name": "IUPACName",
+                        "Molecular Formula": "MolecularFormula",
+                        "Canonical SMILES": "CanonicalSMILES",
+                        "Connectivity SMILES": "ConnectivitySMILES",
+                        "Molecular Weight": "MolecularWeight"
+                    }
+
+                    for label, key in fields.items():
+                        value = pubchem.get(key, "Not available")
+
+                        st.text_input(
+                            label,
+                            value=str(value),
+                            disabled=True,
+                            key=f"chemical_{name}_{key}"
+                        )
+                else:
+                    st.info(
+                        "Chemical identifiers were not found in PubChem."
+                    )
+
+    # -----------------------------------------------------
+    # 4. REFERENCES
+    # -----------------------------------------------------
+
+    with references_tab:
+        st.subheader("📚 Drug References")
+
+        for drug in drugs_for_summary:
+            name = drug["name"]
+            summary = drug_summaries[name]
+            pubchem = summary["pubchem"]
+            fda = summary["fda"]
+
+            with st.expander(name, expanded=True):
+                if pubchem and pubchem.get("PubChemURL"):
+                    st.markdown(
+                        f"[Open {name} on PubChem]"
+                        f"({pubchem['PubChemURL']})"
+                    )
+                else:
+                    st.caption("No direct PubChem record was found.")
+
+                st.markdown(
+                    "[OpenFDA Drug Label API]"
+                    "(https://open.fda.gov/apis/drug/label/)"
+                )
+
+                if fda:
+                    st.write("FDA label record retrieved.")
+                else:
+                    st.caption("No matching FDA label record was retrieved.")
+
+        st.info(
+            "AI and ADMET outputs are computational predictions, "
+            "not confirmed clinical outcomes. Missing information "
+            "does not prove that a drug is safe or unsafe."
+        )
 
 
     # =====================================================
@@ -1834,12 +2135,6 @@ else:
     # DISCLAIMER
     # =====================================================
 
-    st.warning(
-        "⚠️ Project prototype only: The ML and ADMET-related "
-        "outputs are for educational/research demonstration "
-        "and must not be used for clinical, diagnostic, "
-        "therapeutic or drug-development decisions."
-    )
 
 
     # =====================================================
@@ -1924,3 +2219,4 @@ else:
         file_name=file_name,
         mime="text/csv"
     )
+    
