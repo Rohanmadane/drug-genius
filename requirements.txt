@@ -7,3 +7,4 @@ pandas
 joblib
 scikit-learn
 admet-ai
+ipython-genutils==0.2.0
